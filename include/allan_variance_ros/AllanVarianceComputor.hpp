@@ -1,13 +1,19 @@
 #pragma once
 
-// ROS
-#include <ros/node_handle.h>
-#include <rosbag/bag.h>
-#include <rosbag/query.h>
-#include <rosbag/view.h>
-#include <sensor_msgs/Imu.h>
+// ROS 2
+#include <rclcpp/rclcpp.hpp>
+#include <rosbag2_cpp/writer.hpp>
+#include <rosbag2_cpp/reader.hpp>
+#include <sensor_msgs/msg/imu.hpp>
+
+#include "rosbag2_cpp/storage_options.hpp"
+#include "rosbag2_cpp/converter_options.hpp"
+#include "rclcpp/serialization.hpp"
 
 #include <mutex>
+#include <fstream>
+#include <vector>
+#include <iomanip>
 
 // allan_variance_ros
 #include "allan_variance_ros/ImuMeasurement.hpp"
@@ -57,7 +63,7 @@ struct AllanVarianceFormat {
 
 class AllanVarianceComputor {
  public:
-  AllanVarianceComputor(ros::NodeHandle& nh, std::string config_file, std::string output_path);
+  AllanVarianceComputor(std::shared_ptr<rclcpp::Node> node, std::string config_file, std::string output_path);
 
   virtual ~AllanVarianceComputor() {closeOutputs();}
 
@@ -67,8 +73,8 @@ class AllanVarianceComputor {
   void writeAllanDeviation(std::vector<double> variance, double period);
 
  private:
-  // ROS
-  ros::NodeHandle& nh_;
+  // ROS 2 Node
+  std::shared_ptr<rclcpp::Node> node_;
 
   // Data
   AllanVarianceFormat aVRecorder_{};

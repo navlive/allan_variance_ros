@@ -3,10 +3,9 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
-#include <yaml-cpp/node/node.h>
-#include <yaml-cpp/node/convert.h>
-#include <yaml-cpp/node/detail/impl.h>
+#include <yaml-cpp/yaml.h>
 
+#include <string>
 
 /// Update the value only if it can be found in the YAML file.
 template<class T> static

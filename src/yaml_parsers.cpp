@@ -1,5 +1,5 @@
 #include "allan_variance_ros/yaml_parsers.hpp"
-#include <ros/console.h>
+#include <rclcpp/rclcpp.hpp>
 #include <yaml-cpp/node/parse.h>
 
 YAML::Node loadYamlFile(const std::string &filename) {
@@ -15,7 +15,7 @@ YAML::Node loadYamlFile(const std::string &filename) {
 
   if (node.IsNull()) { throw std::invalid_argument("Error reading config file: " + filename); }
 
-  ROS_INFO_STREAM("Successfully read config file: " << filename);
+  RCLCPP_INFO(rclcpp::get_logger("yaml_parsers"), "Successfully read config file: %s", filename.c_str());
 
   return node;
 }

@@ -9,120 +9,154 @@
 
 namespace allan_variance_ros {
 
-AllanVarianceComputor::AllanVarianceComputor(ros::NodeHandle& nh, std::string config_file, std::string output_path)
-    : nh_(nh), firstMsg_(true), overlap_(0.0) {
-  YAML::Node node = loadYamlFile(config_file);
+
+AllanVarianceComputor::AllanVarianceComputor(rclcpp::Node::SharedPtr node, std::string config_file, std::string output_path)
+    : node_(node), firstMsg_(true), overlap_(0.0) {
+  // Load YAML configuration file
+  YAML::Node yaml_node = loadYamlFile(config_file);
 
   std::string imu_topic;
 
-  get(node, "imu_topic", imu_topic);
-  ROS_INFO_STREAM("imu_topic: " << imu_topic);
-  get(node, "imu_rate", imu_rate_);
-  ROS_INFO_STREAM("imu_rate: " << imu_rate_);
-  get(node, "measure_rate", measure_rate_);
-  ROS_INFO_STREAM("measure_rate: " << measure_rate_);
-  get(node, "sequence_time", sequence_time_);
-  ROS_INFO_STREAM("sequence_time: " << sequence_time_);
+  // Parse YAML parameters
+  get(yaml_node, "imu_topic", imu_topic);
+  RCLCPP_INFO(node_->get_logger(), "imu_topic: %s", imu_topic.c_str());
+  get(yaml_node, "imu_rate", imu_rate_);
+  RCLCPP_INFO(node_->get_logger(), "imu_rate: %f", imu_rate_);
+  get(yaml_node, "measure_rate", measure_rate_);
+  RCLCPP_INFO(node_->get_logger(), "measure_rate: %d", measure_rate_);
+  get(yaml_node, "sequence_time", sequence_time_);
+  RCLCPP_INFO(node_->get_logger(), "sequence_time: %d", sequence_time_);
 
+  // Store the IMU topic
   input_topics_.push_back(imu_topic);
 
   imu_skip_ = int(imu_rate_ / measure_rate_);
 
+  // Set output file path
   imu_output_file_ = output_path + "/" + "allan_variance" + ".csv";
 }
 
 // write_imu_only assumes batch optimization and that an optimization run had already happened
 void AllanVarianceComputor::run(std::string bag_path) {
-  ROS_INFO_STREAM("Processing " << bag_path << " ...");
+  RCLCPP_INFO(node_->get_logger(), "Processing %s ...", bag_path.c_str());
 
-  av_output_ = std::ofstream(imu_output_file_.c_str(), std::ofstream::out);
+  // Open output file and check if successful
+  av_output_.open(imu_output_file_, std::ofstream::out);
+  if (!av_output_.is_open()) {
+    RCLCPP_ERROR(node_->get_logger(), "Failed to open output file: %s", imu_output_file_.c_str());
+    return;
+  }
+
+  // Validate input topics
+  if (input_topics_.empty()) {
+    RCLCPP_ERROR(node_->get_logger(), "No input topics specified.");
+    return;
+  }
 
   int imu_counter = 0;
+  rosbag2_cpp::Reader reader;
 
   try {
-    rosbag::Bag bag;
-    bag.open(bag_path, rosbag::bagmode::Read);
-    rosbag::View view(bag, rosbag::TopicQuery(input_topics_));
-
-
-    // Check to make sure we have data to play
-    if (view.size() == 0) {
-      ROS_ERROR_STREAM("Unable to parse any messages...");
-      return;
-    }
-    ROS_INFO_STREAM("Bag has " << view.size() << " messages, parsing...");
-
-    // Loop through data
-    time_t start = clock();
-    for (const rosbag::MessageInstance &msg : view) {
-      // Fill IMU buffer
-      if (msg.isType<sensor_msgs::Imu>()) {
-        sensor_msgs::ImuConstPtr imu_msg = msg.instantiate<sensor_msgs::Imu>();
-        tCurrNanoSeconds_ = imu_msg->header.stamp.toNSec();
-
-        imu_counter++;
-
-        // Subsample IMU measurements
-        if (imu_counter % imu_skip_ != 0 || imu_counter / imu_rate_ > sequence_time_) {
-          continue;
-        }
-
-        if (difftime(clock(), start) / CLOCKS_PER_SEC >= 2.0) {
-          ROS_INFO_STREAM(imu_counter / imu_rate_ << " / " << sequence_time_ << " seconds loaded");
-          start = clock();
-        }
-
-        if (firstMsg_) {
-          firstMsg_ = false;
-          firstTime_ = tCurrNanoSeconds_;
-          lastImuTime_ = tCurrNanoSeconds_;
-        }
-
-        if (tCurrNanoSeconds_ < lastImuTime_) {
-          skipped_imu_++;
-          ROS_ERROR_STREAM("IMU out of order. Current(ns): "
-                           << tCurrNanoSeconds_ - firstTime_ << " Last(ns): "
-                           << lastImuTime_ - firstTime_ << " (" << skipped_imu_ << " dropped)");
-          continue;
-        }
-        lastImuTime_ = tCurrNanoSeconds_;
-
-        ImuMeasurement input;
-        input.t = imu_msg->header.stamp.toNSec();
-        input.I_a_WI = Eigen::Vector3d(imu_msg->linear_acceleration.x, imu_msg->linear_acceleration.y,
-                                       imu_msg->linear_acceleration.z);
-        input.I_w_WI =
-            Eigen::Vector3d(imu_msg->angular_velocity.x, imu_msg->angular_velocity.y, imu_msg->angular_velocity.z);
-
-        imuBuffer_.push_back(input);
-      }
-      if (!nh_.ok()) {
-        ROS_ERROR_STREAM("Stop requested, closing the bag!");
-        bag.close();
-        return;
-      }
-    }
-    bag.close();
-
-  } catch (rosbag::BagIOException &e) {
-    ROS_WARN_STREAM("Captured rosbag::BagIOException " << e.what());
-  } catch (rosbag::BagUnindexedException &e) {
-    ROS_WARN_STREAM("Captured rosbag::BagUnindexedException " << e.what());
-  } catch (std::exception &e) {
-    ROS_ERROR_STREAM(e.what());
-  } catch (...) {
-    ROS_ERROR("Captured unknown exception");
+    reader.open(bag_path);
+  } catch (const std::exception& e) {
+    RCLCPP_ERROR(node_->get_logger(), "Failed to open bag file: %s", e.what());
+    return;
   }
 
-  ROS_INFO_STREAM("Finished collecting data. " << imuBuffer_.size() << " measurements");
+  // Ensure the bag has messages
+  if (!reader.has_next()) {
+    RCLCPP_ERROR(node_->get_logger(), "No messages found in the bag file.");
+    return;
+  }
 
-  // Compute Allan Variance here
-  if(!imuBuffer_.empty()) {
+  auto start_time = std::chrono::steady_clock::now();
+  
+  // Process messages
+  while (reader.has_next()) {
+    auto bag_message = reader.read_next();
+
+    // Validate topic name
+    if (bag_message->topic_name != input_topics_[0]) {
+      continue;
+    }
+
+    // Deserialize IMU message
+    auto imu_msg = std::make_shared<sensor_msgs::msg::Imu>();
+    rclcpp::SerializedMessage serialized_msg(*bag_message->serialized_data);
+    rclcpp::Serialization<sensor_msgs::msg::Imu> serialization;
+    serialization.deserialize_message(&serialized_msg, imu_msg.get());
+
+    // Convert timestamp to nanoseconds
+    tCurrNanoSeconds_ = static_cast<int64_t>(imu_msg->header.stamp.sec) * 1e9 + imu_msg->header.stamp.nanosec;
+
+    imu_counter++;
+
+    // Skip unnecessary IMU data
+    if (imu_counter % imu_skip_ != 0 || (static_cast<double>(imu_counter) / imu_rate_) > sequence_time_) {
+      continue;
+    }
+
+    // Print progress every 2 seconds
+    auto current_time = std::chrono::steady_clock::now();
+    if (std::chrono::duration<double>(current_time - start_time).count() >= 2.0) {
+      RCLCPP_INFO(node_->get_logger(), "%d / %f seconds loaded", imu_counter / imu_rate_, sequence_time_);
+      start_time = current_time;
+    }
+
+    // Handle first message
+    if (firstMsg_) {
+      firstMsg_ = false;
+      firstTime_ = tCurrNanoSeconds_;
+      lastImuTime_ = tCurrNanoSeconds_;
+    }
+
+    // Handle out-of-order IMU messages
+    if (tCurrNanoSeconds_ < lastImuTime_) {
+      skipped_imu_++;
+      RCLCPP_WARN(node_->get_logger(),
+                  "IMU out of order. Current(ns): %ld Last(ns): %ld (%d dropped)",
+                  tCurrNanoSeconds_ - firstTime_, lastImuTime_ - firstTime_, skipped_imu_);
+      continue;
+    }
+    lastImuTime_ = tCurrNanoSeconds_;
+
+    // Store IMU data
+    ImuMeasurement input;
+    input.t = tCurrNanoSeconds_;
+    input.I_a_WI = Eigen::Vector3d(imu_msg->linear_acceleration.x,
+                                   imu_msg->linear_acceleration.y,
+                                   imu_msg->linear_acceleration.z);
+    input.I_w_WI = Eigen::Vector3d(imu_msg->angular_velocity.x,
+                                   imu_msg->angular_velocity.y,
+                                   imu_msg->angular_velocity.z);
+
+    imuBuffer_.push_back(input);
+
+    // Stop processing if ROS shutdown is requested
+    if (!rclcpp::ok()) {
+      RCLCPP_WARN(node_->get_logger(), "Shutdown requested, closing bag.");
+      break;
+    }
+  }
+
+  // Close the bag safely
+  try {
+    reader.close();
+  } catch (const std::exception& e) {
+    RCLCPP_WARN(node_->get_logger(), "Error closing bag file: %s", e.what());
+  }
+
+  RCLCPP_INFO(node_->get_logger(), "Finished collecting data. %zu IMU measurements processed.", imuBuffer_.size());
+
+  // Compute Allan Variance if data is available
+  if (!imuBuffer_.empty()) {
     allanVariance();
   } else {
-    ROS_ERROR("No IMU messages to process, is your topic right?");
+    RCLCPP_ERROR(node_->get_logger(), "No IMU messages to process. Check your topic.");
   }
 }
+
+
 
 void AllanVarianceComputor::closeOutputs() { av_output_.close(); }
 
@@ -140,7 +174,7 @@ void AllanVarianceComputor::allanVariance() {
   #pragma omp parallel for
   for (int period = period_min; period < period_max; period++) {
 
-    if (!nh_.ok() || stop_early) {
+    if (!rclcpp::ok() || stop_early) {
       stop_early = true;
       continue;
     }
@@ -184,14 +218,13 @@ void AllanVarianceComputor::allanVariance() {
     {
       std::lock_guard<std::mutex> lck(mtx);
       int num_averages = averages.size();
-      ROS_INFO_STREAM("Computed " << num_averages << " averages for period " << period_time
-                      << " (" << (10000 - averages_map.size()) << " left)");
+      RCLCPP_INFO(node_->get_logger(), "Computed %d averages for period %f (%d left)", num_averages, period_time, (10000 - averages_map.size()));
       averages_map.insert({period, averages});
     }
   }
 
-  if(!nh_.ok() || stop_early) {
-    ROS_ERROR_STREAM("Stop requested, stopping calculation!");
+  if (!rclcpp::ok() || stop_early) {
+    RCLCPP_ERROR(node_->get_logger(), "Stop requested, stopping calculation!");
     return;
   }
 
@@ -202,8 +235,7 @@ void AllanVarianceComputor::allanVariance() {
     std::vector<std::vector<double>> averages = averages_map.at(period);
     double period_time = period * 0.1; // Sampling periods from 0.1s to 1000s
     int num_averages = averages.size();
-    ROS_INFO_STREAM("Computed " << num_averages << " bins for sampling period " << period_time << " out of "
-                                << imuBuffer_.size() << " measurements.");
+    RCLCPP_INFO(node_->get_logger(), "Computed %d bins for sampling period %f out of %d measurements.", num_averages, period_time, imuBuffer_.size());
 
     // Compute Allan Variance
     std::vector<double> allan_variance = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};

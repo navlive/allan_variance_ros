@@ -4,60 +4,88 @@
  * @author Russell Buchanan
  */
 
-// std, eigen and boost
-#include <boost/filesystem.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <filesystem>
 #include <ctime>
 #include <fstream>
 #include <set>
-
-// ROS
-#include <ros/node_handle.h>
+#include <iostream>
 
 // allan_variance_ros
 #include "allan_variance_ros/AllanVarianceComputor.hpp"
 
 int main(int argc, char** argv) {
-  ros::init(argc, argv, "allan_variance_ros");
-  ros::NodeHandle n("~");
-  std::string bags_folder = ".";
-  std::string config_file;
+    rclcpp::init(argc, argv);
+    auto node = std::make_shared<rclcpp::Node>("allan_variance_ros");
+    
+    std::string bags_folder = ".";
+    std::string config_file;
 
-  if (argc >= 2) {
-    bags_folder = argv[1];
-    config_file = argv[2];
-    ROS_INFO_STREAM("Bag Folder = " << bags_folder);
-    ROS_INFO_STREAM("Config File = " << config_file);
-  } else {
-    ROS_WARN("Rosbag folder and/or config file not provided!");
-  }
-
-  namespace fs = boost::filesystem;
-  fs::path path = fs::absolute(fs::path(bags_folder));
-
-  std::set<std::string> bag_filenames_sorted;
-  for (const auto& entry : fs::directory_iterator(path)) {
-    if (entry.path().extension() == ".bag") {
-      bag_filenames_sorted.insert(entry.path().string());
+    // Parse command-line arguments
+    if (argc >= 3) {
+        bags_folder = argv[1];
+        config_file = argv[2];
+        RCLCPP_INFO(node->get_logger(), "Bag Folder = %s", bags_folder.c_str());
+        RCLCPP_INFO(node->get_logger(), "Config File = %s", config_file.c_str());
+    } else {
+        RCLCPP_ERROR(node->get_logger(), "Rosbag folder and/or config file not provided!");
+        RCLCPP_ERROR(node->get_logger(), "Usage: allan_variance_ros <bags_folder> <config_file>");
+        rclcpp::shutdown();
+        return 1;
     }
-  }
-  ROS_INFO_STREAM("Bag filenames count: " << bag_filenames_sorted.size());
 
-  std::clock_t start = std::clock();
+    namespace fs = std::filesystem;
+    fs::path path = fs::absolute(fs::path(bags_folder));
 
-  allan_variance_ros::AllanVarianceComputor computor(n, config_file, bags_folder);
-  ROS_INFO_STREAM("Batch computor constructed");
-  for (const auto& it : bag_filenames_sorted) {
-    ROS_INFO_STREAM("Processing rosbag " << it);
-    computor.run(it);
-    if (!n.ok()) {
-      break;
+    // Check if the folder exists
+    if (!fs::exists(path)) {
+        RCLCPP_ERROR(node->get_logger(), "Folder does not exist: %s", bags_folder.c_str());
+        rclcpp::shutdown();
+        return 1;
     }
-    // For now just do one rosbag
-    break;
-  }
 
-  double durationTime = (std::clock() - start) / (double)CLOCKS_PER_SEC;
-  ROS_INFO("Total computation time: %f s", durationTime);
-  ROS_INFO("Data written to allan_variance.csv");
-  return 0;
+    // Find all .db3 files in the specified folder
+    std::set<std::string> bag_filenames_sorted;
+    for (const auto& entry : fs::directory_iterator(path)) {
+        if (entry.path().extension() == ".db3") {  // ROS 2 uses .db3 for bag files
+            bag_filenames_sorted.insert(entry.path().string());
+            RCLCPP_INFO(node->get_logger(), "Found bag file: %s", entry.path().string().c_str());
+        }
+    }
+
+    if (bag_filenames_sorted.empty()) {
+        RCLCPP_ERROR(node->get_logger(), "No .db3 files found in folder: %s", bags_folder.c_str());
+        rclcpp::shutdown();
+        return 1;
+    }
+
+    RCLCPP_INFO(node->get_logger(), "Found %zu bag files in folder: %s", bag_filenames_sorted.size(), bags_folder.c_str());
+
+    // Initialize the Allan Variance computor
+    std::clock_t start = std::clock();
+    allan_variance_ros::AllanVarianceComputor computor(node, config_file, bags_folder);
+    RCLCPP_INFO(node->get_logger(), "AllanVarianceComputor initialized");
+
+    // Process each bag file
+    for (const auto& bag_file : bag_filenames_sorted) {
+        RCLCPP_INFO(node->get_logger(), "Processing rosbag: %s", bag_file.c_str());
+        try {
+            computor.run(bag_file);
+        } catch (const std::exception& e) {
+            RCLCPP_ERROR(node->get_logger(), "Error processing bag file %s: %s", bag_file.c_str(), e.what());
+        }
+        if (!rclcpp::ok()) {
+            break;
+        }
+        // For now, just process one rosbag
+        break;
+    }
+
+    // Log total computation time
+    double durationTime = (std::clock() - start) / static_cast<double>(CLOCKS_PER_SEC);
+    RCLCPP_INFO(node->get_logger(), "Total computation time: %f seconds", durationTime);
+    RCLCPP_INFO(node->get_logger(), "Data written to allan_variance.csv");
+
+    rclcpp::shutdown();
+    return 0;
 }
