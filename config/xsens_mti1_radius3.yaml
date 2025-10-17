@@ -1,0 +1,4 @@
+imu_topic: "/imu/data"
+imu_rate: 203
+measure_rate: 203 # Rate to which imu data is subsampled
+sequence_time: 52269 # 3 hours in seconds
